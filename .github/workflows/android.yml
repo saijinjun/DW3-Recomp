@@ -90,12 +90,20 @@ jobs:
             echo "No signing key in the repository secrets: the APK is signed with a debug key."
           fi
 
+      # Android only updates an app to a higher version code. The builds before this repository went up to 1029, so these
+      # start above that.
       - name: Build
         working-directory: android
         run: |
           gradle --no-daemon assembleRelease -PzigDir="$RUNNER_TEMP/zig" -PcmakeVersion="$CMAKE_VERSION" \
-            -PndkVersion="$NDK_VERSION" -PversionCode="${{ github.run_number }}"
+            -PndkVersion="$NDK_VERSION" -PversionCode="$((2000 + ${{ github.run_number }}))"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/DW3Recomp-android-arm64.apk"
+
+      - name: Show the version and the signing certificate
+        run: |
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$tools/aapt2" dump badging "$RUNNER_TEMP/DW3Recomp-android-arm64.apk" | head -1
+          "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/DW3Recomp-android-arm64.apk"
 
       - uses: actions/upload-artifact@v4
         with:
