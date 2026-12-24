@@ -70,6 +70,7 @@ everything else applies immediately.
 | `system.memcards` (restart) | bool | `--no-memcard` |
 | `system.memcard1`, `system.memcard2` (restart) | paths, empty for the defaults | `--memcard1`, `--memcard2` |
 | `system.disc_path` (restart) | path of the disc image (`.cue`); written by the first-run setup, not listed in the in-game screen | `--disc` |
+| `system.more_digimon` (restart) | bool (on by default on phones) | |
 | `system.fast_forward_speed` | `2x`, `4x`, `unlimited` | `--fast-forward-speed` |
 | `system.resume` | bool | |
 | `gameplay.encounters` | `normal`, `half`, `off`, `double` | `--encounters` |
@@ -279,8 +280,15 @@ true colour, texture filter, precise geometry, HD BG, output filter, scaling, di
 frame pacing, FPS counter, gamma, brightness), mute and
 volume, the controls (gamepad, left stick, deadzone, button prompts, then one row per binding such as `Cross: Z/A`,
 and a Reset Controls row) and the gameplay options. Cross on a binding row waits for the next key or gamepad button;
-Escape or five seconds cancel. The options that need a restart (renderer, memory cards) stay in the file. Five
+Escape or five seconds cancel. More Digimon is listed too and changes at the next start; the other options that need a
+restart (renderer, memory cards) stay in the file. Five
 rows show at a time (six when the menu has CARD FOLDERS); the list scrolls.
+
+On a phone the list is shorter: it leaves out the options for a computer's window or monitor, the picture details the
+preset already covers, Game Speed and God Mode, and shows the gamepad rows only while one is connected. **All Settings**,
+the last row, shows everything until the game is closed. **Save State** and **Load State** are rows there (slot 1); each
+asks once more before it acts. Save states made with More Digimon on and off are kept apart, because neither kind loads
+in the other.
 
 The same screen opens from the title menu: while Start / Continue waits for input, SELECT (the hint is shown at the top)
 opens the list over the dimmed title. The menu stands still until circle or triangle closes it, and then waits as

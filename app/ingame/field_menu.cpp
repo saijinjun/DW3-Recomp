@@ -139,8 +139,15 @@ FieldMenuSettings::~FieldMenuSettings() {
 }
 
 void FieldMenuSettings::apply_pending() {
+    std::vector<ScreenAction> actions;
+    actions.swap(model_.actions);
+    if (on_action)
+        for (const ScreenAction a : actions) on_action(a);
     if (model_.pending.empty()) return;
-    for (const ScreenChange& c : model_.pending) model_.controller.set(c.id, c.value);
+    for (const ScreenChange& c : model_.pending) {
+        model_.controller.set(c.id, c.value);
+        if (const SettingInfo* info = find_setting(c.id); info && info->is_restart() && on_restart_needed) on_restart_needed(*info);
+    }
     model_.pending.clear();
     std::string error;
     model_.controller.save(error);

@@ -293,7 +293,7 @@ void on_quit_signal(int) {
 int main(int argc, char** argv) {
 #if defined(DW3_ANDROID)
     dw3setup::android::init_environment();  // before anything reads or writes the user data directory
-    dw3setup::android::capture_log();       // a three-finger tap shows it
+    dw3setup::android::capture_log();       // shown when the renderer cannot start
 #endif
     // Arguments are UTF-8 on every platform (on Windows main() would otherwise get them in the ANSI code page).
     std::vector<std::string> args = dw3::platform::command_line_utf8(argc, argv);
@@ -658,6 +658,9 @@ int main(int argc, char** argv) {
     dw3app::input::HostInput host_input(settings, [&](const std::string& message) { presenter->notify(message); });
     dw3app::ingame::FieldMenuSettings settings_screen(machine, settings, &host_input);
     settings_screen.set_display_context(&monitors, presenter->supports_adaptive_vsync());
+#if defined(DW3_ANDROID)
+    settings_screen.set_phone(true);
+#endif
     dw3app::ingame::GameplayHooks gameplay(machine, settings);
     dw3app::ingame::AudioGroups audio_groups(machine, settings);
     sink.fn = [&](const dw3app::Settings& now, std::span<const dw3app::SettingInfo* const> changed) {
@@ -711,7 +714,11 @@ int main(int argc, char** argv) {
     }
 
     // The game the last run left off at (system.resume), if the player wants it back.
-    const std::filesystem::path resume_path = dw3::platform::user_data_dir() / "states" / "resume.state";
+    // More Digimon changes the game's files, so its states cannot be loaded without it, nor the others with it: each
+    // has its own folder.
+    std::filesystem::path state_dir = dw3::platform::user_data_dir() / "states";
+    if (cfg.disc_mod) state_dir /= "more-digimon";
+    const std::filesystem::path resume_path = state_dir / "resume.state";
     if (opt.load_state.empty() && opt.max_frames < 0 && active.system.resume && std::filesystem::exists(resume_path)) {
         const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Continue"},
                                                     {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Start normally"}};
@@ -779,7 +786,6 @@ int main(int argc, char** argv) {
         return ok;
     };
     int state_slot = 1;
-    const std::filesystem::path state_dir = dw3::platform::user_data_dir() / "states";
     auto slot_path = [&] { return dw3::platform::path_to_utf8(state_dir / ("slot" + std::to_string(state_slot) + ".state")); };
     // Saves are encoded and written on the host's worker thread; it hands the outcome back here and the frame
     // loop shows it. Declared static so it outlives the host, whose destructor finishes the queued saves.
@@ -887,17 +893,21 @@ int main(int argc, char** argv) {
         settings.set("gameplay.auto_battle", on ? "true" : "false");
         presenter->notify(on ? "Auto-battle on" : "Auto-battle off");
     };
-    [[maybe_unused]] auto cycle_encounters = [&] {  // the touch controls' ENC button: normal, half, off
-        const int now = settings.active().gameplay.encounters;
-        const char* next = now == 0 ? "half" : now == 1 ? "off" : "normal";
-        settings.set("gameplay.encounters", next);
-        presenter->notify(std::string("Encounters ") + next);
-    };
     auto cycle_game_speed = [&] {
         const int next = (settings.active().gameplay.game_speed + 1) % 4;
         const std::string value = std::to_string(next + 1) + "x";
         settings.set("gameplay.game_speed", value);
         presenter->notify("Game speed " + value);
+    };
+    constexpr uint32_t kGameMode = 0x800554D0;
+    settings_screen.on_action = [&](dw3app::ingame::ScreenAction action) {  // the phone list's Save State and Load State
+        constexpr uint32_t kTitleMode = 0xE;
+        if (action == dw3app::ingame::ScreenAction::LoadState) load_slot();
+        else if (dw3_read32(&machine.ctx(), kGameMode) == kTitleMode) presenter->notify("Start a game first");
+        else save_slot();
+    };
+    settings_screen.on_restart_needed = [&](const dw3app::SettingInfo& info) {
+        presenter->notify(std::string(info.label) + " changes at the next start. Save your game first.");
     };
     host_input.hotkeys = {toggle_fast_forward_latch, cycle_game_speed, [&] {
                               const std::string mode = settings.toggle_comparison();
@@ -969,15 +979,7 @@ int main(int argc, char** argv) {
                                         x < static_cast<float>(minimap_x + minimap_w) && y < static_cast<float>(minimap_y + minimap_h);
                 if (e.type == SDL_EVENT_FINGER_DOWN && on_minimap) {
                     minimap_large = !minimap_large;  // a tap on the minimap shows it large in the middle, another shrinks it
-                } else if (e.type == SDL_EVENT_FINGER_DOWN) {
-                    touch.finger_down(e.tfinger.fingerID, x, y, ww, wh);
-                    int fingers = 0;
-                    SDL_free(SDL_GetTouchFingers(e.tfinger.touchID, &fingers));
-                    if (fingers >= 3) {
-                        touch.release_all();
-                        dw3setup::android::show_log("Diagnostics");
-                    }
-                }
+                } else if (e.type == SDL_EVENT_FINGER_DOWN) touch.finger_down(e.tfinger.fingerID, x, y, ww, wh);
                 else touch.finger_move(e.tfinger.fingerID, x, y, ww, wh);
             } else if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
                 touch.finger_up(e.tfinger.fingerID);
@@ -1019,15 +1021,11 @@ int main(int argc, char** argv) {
         for (const dw3app::TouchAction action : touch.take_actions()) {
             switch (action) {
                 case dw3app::TouchAction::FastForward: toggle_fast_forward_latch(); break;
-                case dw3app::TouchAction::SaveState: save_slot(); break;
-                case dw3app::TouchAction::LoadState: load_slot(); break;
                 case dw3app::TouchAction::AutoBattle: toggle_auto_battle(); break;
-                case dw3app::TouchAction::Encounters: cycle_encounters(); break;
             }
         }
         touch.set_fast_forward(fast_forward.latched());
         touch.set_auto_battle(settings.active().gameplay.auto_battle);
-        touch.set_encounters_off(settings.active().gameplay.encounters == 2);
         touch.set_style(settings.active().controls.touch_size, settings.active().controls.touch_opacity);
         if (touch.presses() != touch_presses) {
             touch_presses = touch.presses();
@@ -1040,7 +1038,6 @@ int main(int argc, char** argv) {
         const bool periodic = opt.shot_every > 0 && frame % static_cast<uint64_t>(opt.shot_every) == 0;
         const bool want_shot = periodic || (last && !opt.screenshot.empty());
         gameplay.tick();
-        constexpr uint32_t kGameMode = 0x800554D0;
         const uint32_t game_mode = dw3_read32(&machine.ctx(), kGameMode);
         if (const bool field = game_mode == 2, battle = game_mode == 6 || game_mode == 0x14;
             field != in_field || battle != in_battle) {

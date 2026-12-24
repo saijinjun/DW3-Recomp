@@ -171,12 +171,6 @@ constexpr Species kSpecies[] = {
     {0x1B7, Stage::Ultimate},  // Fujinmon
     {0x1B8, Stage::Ultimate},  // Suijinmon
     {0x1B9, Stage::Ultimate},  // Raijinmon
-    {0x1BA, Stage::Mega},  // Galacticmon
-    {0x1BF, Stage::Mega},  // BK00Seraphimon
-    {0x1BB, Stage::Mega},  // BK00MegaGargomon
-    {0x1BC, Stage::Mega},  // BK00Imperialdramon
-    {0x1BD, Stage::Ultimate},  // BK00WarGrowlmon
-    {0x1BE, Stage::Mega},  // BK00KingNumemon
     {0x1D1, Stage::Mega},  // Vemmon
 };
 
@@ -314,7 +308,6 @@ constexpr Line kLines[] = {
     {0x3B7, 0x286},  // Fujinmon <- Cyclonemon
     {0x3B8, 0x319},  // Suijinmon <- Tylomon
     {0x3B9, 0x2B0},  // Raijinmon <- Thundermon
-    {0x3BD, 0x16F},  // BK00WarGrowlmon <- Growlmon
     {0x2E1, 0x2E0},  // Dragomon <- MarineDevimon
     {0x30E, 0x218},  // Vikemon <- Whamon
     {0x2E5, 0x218},  // Pukumon <- Whamon
@@ -337,11 +330,6 @@ constexpr Line kLines[] = {
     {0x366, 0x36C},  // Pharaohmon <- Mummymon
     {0x351, 0x2B2},  // Zanbamon <- Knightmon
     {0x364, 0x228},  // HiAndromon <- Andromon
-    {0x3BA, 0x2BE},  // Galacticmon <- Boltmon
-    {0x3BF, 0x014},  // BK00Seraphimon <- Angemon
-    {0x3BB, 0x189},  // BK00MegaGargomon <- Cannondramon
-    {0x3BC, 0x3C2},  // BK00Imperialdramon <- Paildramon
-    {0x3BE, 0x20E},  // BK00KingNumemon <- Monzaemon
 };
 
 // A digivolution condition (16 bytes, as STFGTREP.PRO has them): the form's index + 1; up to two required forms

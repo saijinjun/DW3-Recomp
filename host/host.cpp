@@ -128,7 +128,7 @@ struct Host::Impl {
     std::array<std::filesystem::path, 2> path;  // empty = memory only
     std::array<bool, 2> dirty{};
     std::array<int, 2> countdown{};
-    std::function<void(int)> on_flush;  // after a card file was written
+    std::unique_ptr<forms_table::SavedForms> saved_forms;
     std::map<uint32_t, uint64_t> unmapped;  // physical address -> access count
 
     void log(const std::string& s) const {
@@ -165,7 +165,6 @@ struct Host::Impl {
         if (image[s].empty() || path[s].empty()) return;
         if (!memcard::save_card_file(path[s], image[s])) log("cannot write memory card " + platform::path_to_utf8(path[s]));
         dirty[s] = false;
-        if (on_flush) on_flush(slot);
     }
     void touch(int slot) {
         auto s = static_cast<std::size_t>(slot & 1);
@@ -275,8 +274,15 @@ std::unique_ptr<Host> Host::create(const Config& cfg, std::string& error) {
             return nullptr;
         }
         static const std::vector<uint8_t> kNone[forms_table::kRookieCount];
+        // Beside the first card file. Used with the mod off too, so that saving does not lose the new forms.
+        std::filesystem::path forms_file = platform::path_from_utf8(cfg.forms_file);
+        if (forms_file.empty() && cfg.card_mode == CardMode::Files) {
+            forms_file = cfg.card_path[0].empty() ? platform::user_data_dir() / "memcards" / "slot1.mcd" : platform::path_from_utf8(cfg.card_path[0]);
+            forms_file += ".forms";
+        }
+        im.saved_forms = std::make_unique<forms_table::SavedForms>(forms_file);
         forms_table::attach(m, cfg.disc_mod ? cfg.disc_mod->extra_forms : std::vector<uint8_t>{}, std::move(conditions),
-                            cfg.disc_mod ? cfg.disc_mod->extra_conditions : kNone);
+                            cfg.disc_mod ? cfg.disc_mod->extra_conditions : kNone, im.saved_forms.get());
     }
     m.kernel_idle = [self]() { return self->bios_->host_depth() == 0; };
     m.spu().start(m.scheduler());  // timed sample generation (a periodic event; plain Machine tests stay quiet)
@@ -303,22 +309,6 @@ std::unique_ptr<Host> Host::create(const Config& cfg, std::string& error) {
             m.sio().attach_card(1, im.image[1]);
             im.log("memory card 2: " + platform::path_to_utf8(p2));
         }
-    }
-    if (cfg.card_mode == CardMode::Files && cfg.disc_mod && !cfg.disc_mod->extra_forms.empty() && !im.path[0].empty()) {
-        // Learned forms past the game's 44 slots are not in the game's save: keep them beside the card file.
-        std::filesystem::path ext = im.path[0];
-        ext += ".forms";
-        if (std::ifstream in(ext, std::ios::binary); in) {
-            std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            forms_table::load_extension(m, data);
-        }
-        Machine* mp = &m;
-        im.on_flush = [mp, ext](int slot) {
-            if (slot != 0) return;
-            auto data = forms_table::save_extension(*mp);
-            std::ofstream out(ext, std::ios::binary | std::ios::trunc);
-            out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-        };
     }
     if (cfg.card_mode == CardMode::Files) {
         m.sio().on_card_write = [self](int slot, uint32_t) { self->impl_->touch(slot); };
@@ -368,13 +358,15 @@ std::vector<uint8_t> Host::capture_payload() {
     StateIo s;
     {
         // Memory cards are not part of a state; their contents are hashed so a load can tell when they differ.
-        StateIo::Section sec(s, "HOST");
+        StateIo::Section sec(s, "HOST", 2);
         for (std::size_t i = 0; i < 2; ++i) {
             bool present = !impl_->image[i].empty();
             uint64_t hash = present ? fnv64(impl_->image[i]) : 0;
             s.io(present);
             s.io(hash);
         }
+        std::vector<uint8_t> forms = forms_table::pack(forms_table::learned());
+        s.io_since(2, forms);
     }
     machine_->io(s);
     bios_->io(s);
@@ -407,7 +399,7 @@ std::vector<uint8_t> Host::unpack(std::span<const uint8_t> file) {
 void Host::apply(std::span<const uint8_t> payload) {
     StateIo s(payload);
     {
-        StateIo::Section sec(s, "HOST");
+        StateIo::Section sec(s, "HOST", 2);
         for (std::size_t i = 0; i < 2; ++i) {
             bool present = false;
             uint64_t hash = 0;
@@ -420,6 +412,9 @@ void Host::apply(std::span<const uint8_t> payload) {
             else if (have && fnv64(impl_->image[i]) != hash)
                 impl_->log("save state: memory card " + std::to_string(i + 1) + " differs from the one the state was taken with");
         }
+        std::vector<uint8_t> forms;
+        s.io_since(2, forms);
+        forms_table::learned() = forms_table::unpack(forms);
     }
     machine_->io(s);
     bios_->io(s);

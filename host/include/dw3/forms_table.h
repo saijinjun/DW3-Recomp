@@ -12,7 +12,9 @@
 // rookie instead; the host writes there the game's 44 (read from the disc), then the extra ones, then copies of the
 // first entry as filler (a form already learned is skipped).
 
+#include <array>
 #include <cstdint>
+#include <filesystem>
 #include <span>
 #include <vector>
 
@@ -24,14 +26,14 @@ constexpr uint32_t kOriginal = 0x8003EB68u;
 constexpr uint32_t kTable = 0x80002000u;
 constexpr uint32_t kRecordSize = 88;
 constexpr uint32_t kOriginalCount = 52;
-constexpr uint32_t kMaxCount = 190;  // up to 0x80006150; the RAM after it is kept for the DV conditions and learned forms
+constexpr uint32_t kMaxCount = 190;  // up to 0x80006150; the RAM after it is kept for the DV conditions
 constexpr uint32_t kNameIndex = 0x55;
 
 constexpr uint32_t kRookieCount = 8;
 constexpr uint32_t kDvPointers = 0x80006150u;
 constexpr uint32_t kDvConditions = 0x80006180u;
 constexpr uint32_t kDvConditionSize = 16;
-constexpr uint32_t kDvConditionCount = 178;  // per rookie (44 + 134 new forms); the lists end at 0x8000BA80
+constexpr uint32_t kDvConditionCount = 178;  // per rookie (44 + room for 134 new forms); the lists end at 0x8000BA80
 constexpr uint32_t kOriginalConditionCount = 44;
 // STFGTREP.PRO: loaded at kOverlayBase, its pointer table at kDvPointerTable.
 constexpr uint32_t kOverlayBase = 0x80082448u;
@@ -46,35 +48,52 @@ constexpr uint32_t kLookupRecord = 0x800134C0u;
 // rookie. Empty when the file does not look as expected.
 std::vector<uint8_t> original_conditions(std::span<const uint8_t> stfgtrep);
 
+// Learned forms. The game keeps, per partner (roster entry p, 0x3DC bytes from 0x80048C50), 44 slots of 20 bytes at
+// +0x50: id s16, level s8 at +2, EXP u32 at +4, six techs u16 at +8 (the top bits are flags). The code touching them
+// is six functions called through the table at 0x8004AC14; attach() replaces them. The game's own 44 forms stay in the
+// game's slots. The new ones are kept here, as whole slots, outside the game's memory: its save has no room for them.
+// Save states carry them (Host), and SavedForms keeps them for the game's own saves.
+constexpr uint32_t kGameSlots = 44;
+constexpr uint32_t kSlotSize = 20;
+constexpr uint32_t kFirstNewForm = 0x200;  // ids of the new forms start here (digipool::form_id_for)
+using FormSlot = std::array<uint8_t, kSlotSize>;
+using LearnedForms = std::array<std::vector<FormSlot>, kRookieCount>;
+
+// The new forms of the running game.
+LearnedForms& learned();
+std::vector<uint8_t> pack(const LearnedForms& forms);
+LearnedForms unpack(std::span<const uint8_t> data);
+
+// The new forms that belong to each save on the memory cards, in one file. A save is recognised by its content, so an
+// imported card or another save never gets forms that are not its own; one without an entry has none.
+class SavedForms {
+public:
+    static constexpr std::size_t kKeptPerPlace = 32;
+    // An empty path keeps the entries in memory only.
+    explicit SavedForms(std::filesystem::path file);
+    // `place` says which save of which card is written; the file is written at once.
+    void put(uint64_t key, uint32_t place, const LearnedForms& forms);
+    LearnedForms get(uint64_t key) const;
+
+private:
+    struct Entry {
+        uint64_t key;
+        uint32_t place;
+        LearnedForms forms;
+    };
+    std::filesystem::path file_;
+    std::vector<Entry> entries_;  // oldest first
+};
+
 // Installs the overrides of the lookups on `machine` and remembers the extra records (whole 88-byte records) and the
-// conditions (`original` from original_conditions(), `extra` per rookie). One machine per process, as with the other
-// hooks.
+// conditions (`original` from original_conditions(), `extra` per rookie). `saved` (may be null: nothing is kept with
+// the game's saves) must outlive the machine. One machine per process, as with the other hooks.
 void attach(Machine& machine, std::vector<uint8_t> extra_records, std::vector<uint8_t> original,
-            const std::vector<uint8_t> (&extra)[kRookieCount]);
+            const std::vector<uint8_t> (&extra)[kRookieCount], SavedForms* saved);
 // Writes the table into RAM: the original records from the loaded executable, then the extra ones; and the
 // conditions.
 void install(Machine& machine);
 // Number of records the lookups search.
 uint32_t count();
 
-// The learned forms past the game's 44 slots (kept outside the game's save): read from / written to the machine.
-std::vector<uint8_t> save_extension(Machine& machine);
-void load_extension(Machine& machine, std::span<const uint8_t> data);
-
-
-// Learned forms. The game keeps, per partner (roster entry p, 0x3DC bytes from 0x80048C50), 44 slots of 20 bytes at
-// +0x50 (id s16, DV level u8 at +2, a counter u32 at +4); the code touching them is six functions called through
-// the table at 0x8004AC14. They are replaced by versions that treat slots 44.. as a second array of kExtSlots
-// 4-byte entries (id s16, level u8, counter u8) per partner at kLearnedExt, so a partner can learn every form. The
-// array is in RAM, so save states keep it; the game's own saves only hold the first 44.
-constexpr uint32_t kGameSlots = 44;
-constexpr uint32_t kExtSlots = 136;
-constexpr uint32_t kExtPartners = 8;
-constexpr uint32_t kLearnedExt = 0x8000BA80u;  // kExtPartners x kExtSlots x 4 bytes, ends at 0x8000CB80
-// The forms list shown by the DV lab holds 44; page n shows learned forms 44n..44n+43.
-void set_page(uint32_t page);
-uint32_t page();
-
 }  // namespace dw3::host::forms_table
-
-// (appended below the namespace close in the original file; see the learned forms section)

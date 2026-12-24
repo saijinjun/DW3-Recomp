@@ -68,7 +68,22 @@ constexpr Labels kLabels[] = {
     {"gameplay.auto_battle", "Auto Battle", 1},
     {"gameplay.battle_speed", "Battle Speed", 1},
     {"gameplay.field_speed", "Field Speed", 1},
+    {"system.more_digimon", "More Digimon", 1},
 };
+
+// Rows a phone leaves out: they set up a computer's window or monitor, change details the preset already covers, or
+// repeat another row (Game Speed: Battle Speed, Field Speed and fast-forward).
+constexpr std::string_view kNotOnPhones[] = {
+    "graphics.comparison_preset", "graphics.true_color", "graphics.texture_filter", "graphics.precise_geometry", "graphics.output_filter",
+    "graphics.antialiasing", "graphics.sharpening", "graphics.color_grade", "graphics.crt", "graphics.scale_mode", "graphics.display_mode",
+    "graphics.monitor", "graphics.vsync", "graphics.frame_pacing", "graphics.gamma", "graphics.brightness", "graphics.hdr",
+    "graphics.hdr_peak_nits", "graphics.hdr_paper_white", "gameplay.game_speed", "gameplay.god_mode",
+};
+constexpr std::string_view kNeedsPad[] = {"controls.pad", "controls.left_stick", "controls.deadzone", "controls.prompts"};
+constexpr int kPhoneMaxScale = 2;
+
+ListOptions g_options;
+std::vector<Entry> g_list;
 
 std::string capitalised(std::string_view name) {
     std::string s(name);
@@ -162,10 +177,24 @@ std::string_view page_name(Page p) {
     return "";
 }
 
-const std::vector<Entry>& entries() {
+namespace {
+
+bool on_phone(const Entry& e, const ListOptions& o) {
+    if (o.show_all || e.kind == Kind::Action || e.kind == Kind::ShowAll) return true;
+    if (e.kind == Kind::Resolution) return false;
+    if (e.kind == Kind::Binding || e.kind == Kind::Reset) return o.pad_connected;
+    const std::string_view id = e.info->id;
+    if (id == "gameplay.god_mode") return o.god_mode;
+    if (id == "gameplay.game_speed") return o.game_speed;
+    if (std::find(std::begin(kNeedsPad), std::end(kNeedsPad), id) != std::end(kNeedsPad)) return o.pad_connected;
+    return std::find(std::begin(kNotOnPhones), std::end(kNotOnPhones), id) == std::end(kNotOnPhones);
+}
+
+const std::vector<Entry>& all_entries() {
     static const std::vector<Entry> list = [] {
+        // Of the settings that need a restart only More Digimon is listed; the others are paths and the card slots.
         const auto listed = [](const SettingInfo& info) {
-            return !info.hidden && info.apply == Apply::Live && info.type != Type::String;
+            return !info.hidden && (info.apply == Apply::Live || info.id == "system.more_digimon") && info.type != Type::String;
         };
         std::vector<Entry> out;
         for (const Labels& l : kLabels) {
@@ -193,6 +222,26 @@ const std::vector<Entry>& entries() {
         return out;
     }();
     return list;
+}
+
+}  // namespace
+
+const std::vector<Entry>& entries() {
+    if (g_list.empty()) g_list = all_entries();
+    return g_list;
+}
+
+void set_list_options(const ListOptions& options) {
+    if (options == g_options) return;
+    g_options = options;
+    g_list = all_entries();
+    if (!options.phone) return;
+    std::erase_if(g_list, [&](const Entry& e) { return !on_phone(e, options); });
+    const auto gameplay = std::find_if(g_list.begin(), g_list.end(), [](const Entry& e) { return e.page == Page::Gameplay; });
+    const Entry states[] = {{nullptr, "Save State", 0, Page::Gameplay, Kind::Action, {}, ScreenAction::SaveState},
+                            {nullptr, "Load State", 0, Page::Gameplay, Kind::Action, {}, ScreenAction::LoadState}};
+    g_list.insert(gameplay, std::begin(states), std::end(states));
+    g_list.push_back({nullptr, "All Settings", 0, Page::Gameplay, Kind::ShowAll});
 }
 
 std::pair<std::size_t, std::size_t> page_range(std::size_t index) {
@@ -223,6 +272,8 @@ bool is_hdr_row(const SettingInfo& info) { return info.id.starts_with("graphics.
 
 std::string value_label(const Settings& settings, const Entry& entry, const RowContext& context) {
     if (entry.kind == Kind::Reset) return "";
+    if (entry.kind == Kind::Action) return context.asking == entry.does ? "Sure?" : "";
+    if (entry.kind == Kind::ShowAll) return context.show_all ? "On" : "Off";
     if (entry.kind == Kind::Setting && is_hdr_row(*entry.info) && !context.hdr_available) return "N/A";
     if (entry.kind == Kind::Resolution) return resolution_label(settings, context);
     if (entry.kind == Kind::Binding) {
@@ -235,7 +286,10 @@ std::string value_label(const Settings& settings, const Entry& entry, const RowC
         case Type::Bool: return get_text(settings, info) == "true" ? "On" : "Off";
         case Type::Int: {
             std::string v = get_text(settings, info);
-            if (info.id == "graphics.internal_res") v += "X";
+            if (info.id == "graphics.internal_res") {
+                if (context.phone) v = std::to_string(std::min(settings.graphics.internal_res, kPhoneMaxScale));
+                v += "X";
+            }
             if (info.id == "graphics.monitor") return monitor_label(settings, context);
             if (info.id == "graphics.gamma") {
                 const int percent = settings.graphics.gamma;
@@ -251,7 +305,7 @@ std::string value_label(const Settings& settings, const Entry& entry, const RowC
 }
 
 std::string row_text(const Settings& settings, const Entry& entry, const RowContext& context) {
-    if (entry.kind == Kind::Reset) return entry.label;
+    if (entry.kind == Kind::Reset || (entry.kind == Kind::Action && context.asking != entry.does)) return entry.label;
     // A mode with its refresh rate is as wide as the window: it goes without the label.
     if (entry.kind == Kind::Resolution && settings.graphics.display_mode == static_cast<int>(DisplayMode::Exclusive) &&
         context.monitors && context.monitors->effective(settings.graphics.monitor))
@@ -292,8 +346,9 @@ std::string stepped_value(const Settings& settings, const Entry& entry, int dire
     switch (info.type) {
         case Type::Bool: return get_text(settings, info) == "true" ? "false" : "true";
         case Type::Int: {
-            const int current = std::stoi(get_text(settings, info));
-            const int highest = info.id == "graphics.monitor" && context.monitors ? static_cast<int>(context.monitors->monitors.size()) : info.max;
+            const bool capped = context.phone && info.id == "graphics.internal_res";
+            const int current = std::min(std::stoi(get_text(settings, info)), capped ? kPhoneMaxScale : info.max);
+            const int highest = capped ? kPhoneMaxScale : info.id == "graphics.monitor" && context.monitors ? static_cast<int>(context.monitors->monitors.size()) : info.max;
             const int next = std::clamp(current + direction * entry.step, info.min, std::min(info.max, std::max(highest, current)));
             return next == current ? "" : std::to_string(next);
         }

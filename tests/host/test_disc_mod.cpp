@@ -2,11 +2,14 @@
 
 #include <array>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include "dw3/digipool.h"
 #include "dw3/disc_mod.h"
 #include "dw3/forms_table.h"
+#include "dw3/recomp.h"
 #include "psxdisc/iso9660.h"
 #include "game_disc.h"
 
@@ -139,7 +142,8 @@ TEST(Digipool, BuildsPartnerFormsFromTheRealDisc) {
     digipool::Build b;
     std::string error;
     ASSERT_TRUE(digipool::build(dw3test::game_cue().string(), b, error)) << error;
-    EXPECT_GE(b.forms.size(), 130u);
+    EXPECT_EQ(b.forms.size(), 128u);
+    for (const auto& f : b.forms) EXPECT_FALSE(f.enemy_id >= 0x1BA && f.enemy_id <= 0x1BF) << f.enemy_id;  // boss copies
     EXPECT_EQ(b.mod.extra_forms.size(), b.forms.size() * 88);
     ASSERT_TRUE(b.mod.files.count(446));  // SMDLDATA.PRO
     for (const auto& f : b.forms) {
@@ -175,4 +179,111 @@ TEST(FormsTable, ReadsTheGameDigivolutionConditions) {
             EXPECT_GE(index, 9u);   // form records 8..51, plus one
             EXPECT_LE(index, 52u);
         }
+}
+
+// ---- Learned forms -------------------------------------------------------------------------------------------------
+
+namespace {
+
+using forms_table::LearnedForms;
+using forms_table::SavedForms;
+
+constexpr uint32_t kRoster = 0x80048C50u, kGet = 0x800176B8u, kPut = 0x80017750u, kAdd = 0x800175C0u, kList = 0x80017534u,
+                   kEquipped = 0x80017348u;
+constexpr uint32_t kBuffer = 0x80060000u, kCallback = 0x80070000u;
+constexpr uint16_t kOwnForm = 0x103, kNewForm = 0x208;
+
+// A machine with the forms table, one of the game's forms and the new form 0x208 in it (or not: More Digimon off).
+struct FormsMachine {
+    dw3::Machine m{std::span<const RecompSegment>{}};
+    explicit FormsMachine(bool more_digimon = true, SavedForms* saved = nullptr) {
+        std::vector<uint8_t> extra(more_digimon ? forms_table::kRecordSize : 0, 0);
+        if (more_digimon) put16(extra, 0, kNewForm);
+        const std::vector<uint8_t> none[forms_table::kRookieCount];
+        forms_table::attach(m, extra, {}, none, saved);
+        dw3_write16(&m.ctx(), forms_table::kOriginal + 10 * forms_table::kRecordSize, kOwnForm);
+        forms_table::install(m);
+        m.override_function(kCallback, [](RecompContext*) {});
+        dw3_write32(&m.ctx(), 0x8005C448u, kCallback);
+    }
+    uint32_t call(uint32_t fn, uint32_t a0, uint32_t a1 = 0, uint32_t a2 = 0) {
+        RecompContext& c = m.ctx();
+        c.r[4] = a0;
+        c.r[5] = a1;
+        c.r[6] = a2;
+        dw3_call(&c, fn);
+        return c.r[2];
+    }
+};
+
+}  // namespace
+
+TEST(LearnedForms, NewFormsKeepTheirWholeSlot) {
+    FormsMachine f;
+    EXPECT_EQ(f.call(kAdd, 2, kNewForm), 1u);
+    EXPECT_EQ(f.call(kAdd, 2, kNewForm), 0u);  // already learned
+    ASSERT_EQ(forms_table::learned()[2].size(), 1u);
+    EXPECT_EQ(static_cast<int32_t>(f.call(kGet, 1, kNewForm, kBuffer)), -1);  // another partner's
+
+    // Level, EXP past one byte and a learned tech must come back: the results screen repeats "Learned Tech" otherwise.
+    dw3_write8(&f.m.ctx(), kBuffer + 2, 9);
+    dw3_write16(&f.m.ctx(), kBuffer, kNewForm);
+    dw3_write32(&f.m.ctx(), kBuffer + 4, 123456);
+    dw3_write16(&f.m.ctx(), kBuffer + 18, 0x8123);
+    EXPECT_EQ(f.call(kPut, 2, kNewForm, kBuffer), 44u);
+    for (uint32_t i = 0; i < 20; ++i) dw3_write8(&f.m.ctx(), kBuffer + i, 0xEE);
+    EXPECT_EQ(f.call(kGet, 2, kNewForm, kBuffer), 44u);
+    EXPECT_EQ(dw3_read8(&f.m.ctx(), kBuffer + 2), 9);
+    EXPECT_EQ(dw3_read32(&f.m.ctx(), kBuffer + 4), 123456u);
+    EXPECT_EQ(dw3_read16(&f.m.ctx(), kBuffer + 18), 0x8123);
+}
+
+TEST(LearnedForms, OwnFormsUseTheGameSlotsAndTheListHoldsBoth) {
+    FormsMachine f;
+    EXPECT_EQ(f.call(kAdd, 0, kNewForm), 1u);
+    EXPECT_EQ(f.call(kAdd, 0, kOwnForm), 1u);
+    EXPECT_EQ(dw3_read16(&f.m.ctx(), kRoster + 0x50), kOwnForm);
+    EXPECT_EQ(f.call(kList, 0, kBuffer), 2u);
+    EXPECT_EQ(dw3_read16(&f.m.ctx(), kBuffer), kOwnForm);
+    EXPECT_EQ(dw3_read16(&f.m.ctx(), kBuffer + 2), kNewForm);
+}
+
+TEST(LearnedForms, AreHiddenButKeptWhileMoreDigimonIsOff) {
+    FormsMachine f(false);
+    forms_table::FormSlot s{0x08, 0x02, 5};
+    forms_table::learned()[0].push_back(s);
+    dw3_write16(&f.m.ctx(), kRoster + 0x48, kNewForm);  // equipped
+    EXPECT_EQ(f.call(kEquipped, 0, kBuffer), 0u);
+    EXPECT_EQ(dw3_read16(&f.m.ctx(), kBuffer), 0xFFFF);
+    EXPECT_EQ(f.call(kList, 0, kBuffer), 0u);
+    EXPECT_EQ(f.call(kAdd, 0, kNewForm), 0u);
+    EXPECT_EQ(forms_table::learned()[0].size(), 1u);
+}
+
+TEST(LearnedForms, EachSaveGetsItsOwnBack) {
+    const auto file = std::filesystem::temp_directory_path() / "dw3_saved_forms_test.forms";
+    std::filesystem::remove(file);
+    LearnedForms a, b;
+    a[0].push_back({0x08, 0x02, 7});
+    a[7].push_back({0x09, 0x02, 1});
+    b[3].push_back({0x0A, 0x02, 2});
+    {
+        SavedForms saved(file);
+        saved.put(1, 0, a);
+        saved.put(2, 1, b);
+        saved.put(3, 2, {});
+    }
+    SavedForms saved(file);
+    EXPECT_EQ(saved.get(1), a);
+    EXPECT_EQ(saved.get(2), b);
+    EXPECT_EQ(saved.get(3), LearnedForms{});
+    EXPECT_EQ(saved.get(4), LearnedForms{});  // a save it never saw
+    // Saving over and over in one place never drops what belongs to another.
+    for (uint64_t k = 100; k < 100 + 2 * SavedForms::kKeptPerPlace; ++k) saved.put(k, 1, b);
+    EXPECT_EQ(saved.get(1), a);
+    EXPECT_EQ(saved.get(100), LearnedForms{});
+    EXPECT_EQ(saved.get(99 + 2 * SavedForms::kKeptPerPlace), b);
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << "DW3F garbage";
+    EXPECT_EQ(SavedForms(file).get(1), LearnedForms{});
+    std::filesystem::remove(file);
 }

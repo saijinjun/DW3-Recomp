@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "dw3/sio.h"
 #include "present/touch_controls.h"
@@ -32,7 +34,7 @@ TEST(TouchControls, EveryControlFitsInTheWindowWithoutOverlap) {
     TouchControls t;
     t.set_style(size, 100);
     const auto& cs = t.controls(w, h);
-    ASSERT_GE(cs.size(), 14u);
+    ASSERT_GE(cs.size(), 13u);
     for (std::size_t i = 0; i < cs.size(); ++i) {
         EXPECT_GE(cs[i].x - cs[i].rx, 0.0f) << cs[i].label;
         EXPECT_LE(cs[i].x + cs[i].rx, static_cast<float>(w)) << cs[i].label;
@@ -106,28 +108,22 @@ TEST(TouchControls, AFingerRollsBetweenFaceButtons) {
 
 TEST(TouchControls, AppButtonsReportTapsOnce) {
     TouchControls t;
-    const auto& save = find(t, "SAVE");
-    t.finger_down(3, save.x, save.y, kW, kH);
+    const auto& button = find(t, "AUTO");
+    t.finger_down(3, button.x, button.y, kW, kH);
     EXPECT_EQ(t.buttons(), 0);
     auto actions = t.take_actions();
     ASSERT_EQ(actions.size(), 1u);
-    EXPECT_EQ(actions[0], TouchAction::SaveState);
+    EXPECT_EQ(actions[0], TouchAction::AutoBattle);
     EXPECT_TRUE(t.take_actions().empty());
 }
 
-TEST(TouchControls, EncountersButtonCyclesAndLights) {
+// Save states and the encounter rate are in the settings screen: one stray tap must not lose progress.
+TEST(TouchControls, OnlyFastForwardAndAutoBattleAreAppButtons) {
     TouchControls t;
-    const auto& enc = find(t, "ENC");
-    t.finger_down(4, enc.x, enc.y, kW, kH);
-    t.finger_up(4);
-    const auto actions = t.take_actions();
-    ASSERT_EQ(actions.size(), 1u);
-    EXPECT_EQ(actions[0], TouchAction::Encounters);
-    t.image(kW, kH, 2);
-    const uint64_t serial = t.serial();
-    t.set_encounters_off(true);
-    t.image(kW, kH, 2);
-    EXPECT_NE(t.serial(), serial);
+    std::vector<std::string> labels;
+    for (const auto& c : t.controls(kW, kH))
+        if (c.action >= 0) labels.push_back(c.label);
+    EXPECT_EQ(labels, (std::vector<std::string>{">>", "AUTO"}));
 }
 
 TEST(TouchControls, HiddenControlsHoldNothingAndATouchShowsThem) {

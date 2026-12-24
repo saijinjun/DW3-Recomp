@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,6 +32,10 @@ struct ScreenModel {
     const MonitorList* monitors = nullptr;
     bool adaptive_vsync = false;
     bool hdr_available = false;
+    bool phone = false;     // the short list (ListOptions)
+    bool show_all = false;  // ... unless the player asked for every row
+    std::optional<ScreenAction> asking;  // an action row was pressed once
+    std::vector<ScreenAction> actions;   // confirmed, to be done between frames
 };
 
 // The game's own button numbering: 12 is the cancel button (the pad's circle), 13 confirm (cross) and 14 the menu's

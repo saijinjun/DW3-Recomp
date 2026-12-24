@@ -37,6 +37,9 @@ struct Config {
     CardMode card_mode = CardMode::Files;
     std::array<std::string, 2> card_path;  // Files mode overrides; empty = <user data dir>/memcards/slotN.mcd
     std::vector<uint8_t> blank_card;  // Blank mode: start from this image (e.g. the previous boot's) instead of a fresh one
+    // Where the new forms learned in each of the game's saves are kept (forms_table.h). Empty = <memory card 1>.forms in
+    // Files mode, in memory only otherwise.
+    std::string forms_file;
     // Index of the disc's content that save states use to refer to data read from it; built on the first save and
     // cached. Empty = <user data dir>/cache/disc.index.
     std::string disc_index_cache;
