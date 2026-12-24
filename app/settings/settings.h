@@ -95,6 +95,7 @@ struct Settings {
         bool minimap = false;        // a small map of the field in a corner (GPU renderer)
         bool party_hud = true;       // the party's names, levels, HP/MP bars and the bits, in the field
         bool battle_hud = true;      // in battle: the party's HP/MP cards and every enemy's HP in figures
+        bool story_guide = true;     // in the field: the next story step, through the first leader
         bool heal_after_battle = false;  // the HP and MP of every Digimon are refilled after each won battle
         int difficulty = 0;          // choice: normal, easy, hard (enemies' HP: 100%, 60%, 130%)
         int text_speed = 0;          // choice: normal, fast, instant (how quickly message windows print)
