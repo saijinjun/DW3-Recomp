@@ -97,6 +97,7 @@
 
 #include "audio_out.h"
 #include "dw3/recomp.h"
+#include "dw3/digipool.h"
 #include "dw3/host.h"
 #include "dw3/platform.h"
 #include "auto_battle.h"
@@ -106,6 +107,8 @@
 #include "ingame/gameplay.h"
 #include "frame_stats.h"
 #include "present/minimap.h"
+#include "present/battle_hud.h"
+#include "present/party_hud.h"
 #include "present/monitors.h"
 #include "present/native_window.h"
 #include "settings/controller.h"
@@ -290,7 +293,7 @@ void on_quit_signal(int) {
 int main(int argc, char** argv) {
 #if defined(DW3_ANDROID)
     dw3setup::android::init_environment();  // before anything reads or writes the user data directory
-    dw3setup::android::capture_log();       // a three-finger tap shows it
+    dw3setup::android::capture_log();       // shown when the renderer cannot start
 #endif
     // Arguments are UTF-8 on every platform (on Windows main() would otherwise get them in the ANSI code page).
     std::vector<std::string> args = dw3::platform::command_line_utf8(argc, argv);
@@ -320,6 +323,7 @@ int main(int argc, char** argv) {
                                             {"gameplay.minimap", "true"},
                                             {"gameplay.text_speed", "fast"},
                                             {"system.fast_forward_speed", "4x"},
+                                            {"system.more_digimon", "true"},
                                             {"system.resume", "true"}})
                 if (!dw3app::set_text(stored, *dw3app::find_setting(id), value, err)) SDL_Log("settings: %s", err.c_str());
 #endif
@@ -485,6 +489,16 @@ int main(int argc, char** argv) {
     cfg.module_path = !opt.module.empty() ? opt.module : dw3::platform::path_to_utf8(prepared_module);
     cfg.card_mode = active.system.memcards ? dw3::host::CardMode::Files : dw3::host::CardMode::None;
     cfg.card_path = {active.system.memcard1, active.system.memcard2};
+    if (active.system.more_digimon) {
+        dw3::host::digipool::Build pool;
+        std::string perr;
+        if (dw3::host::digipool::build(*disc, pool, perr)) {
+            SDL_Log("more digimon: %zu forms", pool.forms.size());
+            cfg.disc_mod = std::make_shared<dw3::host::DiscMod>(std::move(pool.mod));
+        } else {
+            SDL_Log("more digimon: %s", perr.c_str());
+        }
+    }
     cfg.trace_bios = opt.trace_bios;
     cfg.trace_lo = opt.trace_lo;
     cfg.trace_hi = opt.trace_hi;
@@ -541,6 +555,13 @@ int main(int argc, char** argv) {
             const int usable = po.texture_pack ? po.texture_pack->scale() : po.texture_filter == 2 ? 2 : 1;
             po.internal_res = std::min(g.internal_res, std::max(usable, 1));
         }
+#ifdef __ANDROID__
+        // Battles are 3D and drawn at the full internal resolution: on a phone 4x and up (Remaster is 8x) cannot keep 60
+        // frames a second, and a phone screen shows little of the difference, so phones draw them at 2x at most.
+        else {
+            po.internal_res = std::min(g.internal_res, 2);
+        }
+#endif
         po.seamless_bg = g.seamless_bg;
         const char* modes[] = {"fit", "integer", "stretch"};
         dw3::parse_scale_mode(modes[g.scale_mode], po.scale);
@@ -579,6 +600,10 @@ int main(int argc, char** argv) {
     // Where the minimap is on screen (w = 0 while hidden), and whether a tap on it made it large.
     int minimap_x = 0, minimap_y = 0, minimap_w = 0, minimap_h = 0;
     bool minimap_large = false;
+    // The party HUD (gameplay.party_hud).
+    dw3app::PartyHud party_hud;
+    // The battle HUD (gameplay.battle_hud).
+    dw3app::BattleHud battle_hud;
 #if defined(DW3_ANDROID)
     // On-screen controls; they hide while a gamepad is used and come back when the screen is touched.
     dw3app::TouchControls touch;
@@ -633,6 +658,9 @@ int main(int argc, char** argv) {
     dw3app::input::HostInput host_input(settings, [&](const std::string& message) { presenter->notify(message); });
     dw3app::ingame::FieldMenuSettings settings_screen(machine, settings, &host_input);
     settings_screen.set_display_context(&monitors, presenter->supports_adaptive_vsync());
+#if defined(DW3_ANDROID)
+    settings_screen.set_phone(true);
+#endif
     dw3app::ingame::GameplayHooks gameplay(machine, settings);
     dw3app::ingame::AudioGroups audio_groups(machine, settings);
     sink.fn = [&](const dw3app::Settings& now, std::span<const dw3app::SettingInfo* const> changed) {
@@ -686,7 +714,11 @@ int main(int argc, char** argv) {
     }
 
     // The game the last run left off at (system.resume), if the player wants it back.
-    const std::filesystem::path resume_path = dw3::platform::user_data_dir() / "states" / "resume.state";
+    // More Digimon changes the game's files, so its states cannot be loaded without it, nor the others with it: each
+    // has its own folder.
+    std::filesystem::path state_dir = dw3::platform::user_data_dir() / "states";
+    if (cfg.disc_mod) state_dir /= "more-digimon";
+    const std::filesystem::path resume_path = state_dir / "resume.state";
     if (opt.load_state.empty() && opt.max_frames < 0 && active.system.resume && std::filesystem::exists(resume_path)) {
         const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Continue"},
                                                     {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Start normally"}};
@@ -754,7 +786,6 @@ int main(int argc, char** argv) {
         return ok;
     };
     int state_slot = 1;
-    const std::filesystem::path state_dir = dw3::platform::user_data_dir() / "states";
     auto slot_path = [&] { return dw3::platform::path_to_utf8(state_dir / ("slot" + std::to_string(state_slot) + ".state")); };
     // Saves are encoded and written on the host's worker thread; it hands the outcome back here and the frame
     // loop shows it. Declared static so it outlives the host, whose destructor finishes the queued saves.
@@ -862,17 +893,21 @@ int main(int argc, char** argv) {
         settings.set("gameplay.auto_battle", on ? "true" : "false");
         presenter->notify(on ? "Auto-battle on" : "Auto-battle off");
     };
-    [[maybe_unused]] auto cycle_encounters = [&] {  // the touch controls' ENC button: normal, half, off
-        const int now = settings.active().gameplay.encounters;
-        const char* next = now == 0 ? "half" : now == 1 ? "off" : "normal";
-        settings.set("gameplay.encounters", next);
-        presenter->notify(std::string("Encounters ") + next);
-    };
     auto cycle_game_speed = [&] {
         const int next = (settings.active().gameplay.game_speed + 1) % 4;
         const std::string value = std::to_string(next + 1) + "x";
         settings.set("gameplay.game_speed", value);
         presenter->notify("Game speed " + value);
+    };
+    constexpr uint32_t kGameMode = 0x800554D0;
+    settings_screen.on_action = [&](dw3app::ingame::ScreenAction action) {  // the phone list's Save State and Load State
+        constexpr uint32_t kTitleMode = 0xE;
+        if (action == dw3app::ingame::ScreenAction::LoadState) load_slot();
+        else if (dw3_read32(&machine.ctx(), kGameMode) == kTitleMode) presenter->notify("Start a game first");
+        else save_slot();
+    };
+    settings_screen.on_restart_needed = [&](const dw3app::SettingInfo& info) {
+        presenter->notify(std::string(info.label) + " changes at the next start. Save your game first.");
     };
     host_input.hotkeys = {toggle_fast_forward_latch, cycle_game_speed, [&] {
                               const std::string mode = settings.toggle_comparison();
@@ -883,7 +918,7 @@ int main(int argc, char** argv) {
     dw3app::PresentCadence present_cadence;
     bool pacer_started = false, fast_forwarding = false, display_changed = false, fps_shown = false;
     uint64_t fps_window_start = SDL_GetTicksNS();
-    uint64_t last_shown_ns = 0;  // when a frame was last presented
+    uint64_t last_shown_ns = 0;  // when the last present returned
     int fps_frames = 0;
     constexpr uint64_t kFpsWindowNs = 500'000'000;
     dw3app::FrameStats frame_stats;
@@ -944,15 +979,7 @@ int main(int argc, char** argv) {
                                         x < static_cast<float>(minimap_x + minimap_w) && y < static_cast<float>(minimap_y + minimap_h);
                 if (e.type == SDL_EVENT_FINGER_DOWN && on_minimap) {
                     minimap_large = !minimap_large;  // a tap on the minimap shows it large in the middle, another shrinks it
-                } else if (e.type == SDL_EVENT_FINGER_DOWN) {
-                    touch.finger_down(e.tfinger.fingerID, x, y, ww, wh);
-                    int fingers = 0;
-                    SDL_free(SDL_GetTouchFingers(e.tfinger.touchID, &fingers));
-                    if (fingers >= 3) {
-                        touch.release_all();
-                        dw3setup::android::show_log("Diagnostics");
-                    }
-                }
+                } else if (e.type == SDL_EVENT_FINGER_DOWN) touch.finger_down(e.tfinger.fingerID, x, y, ww, wh);
                 else touch.finger_move(e.tfinger.fingerID, x, y, ww, wh);
             } else if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
                 touch.finger_up(e.tfinger.fingerID);
@@ -994,15 +1021,11 @@ int main(int argc, char** argv) {
         for (const dw3app::TouchAction action : touch.take_actions()) {
             switch (action) {
                 case dw3app::TouchAction::FastForward: toggle_fast_forward_latch(); break;
-                case dw3app::TouchAction::SaveState: save_slot(); break;
-                case dw3app::TouchAction::LoadState: load_slot(); break;
                 case dw3app::TouchAction::AutoBattle: toggle_auto_battle(); break;
-                case dw3app::TouchAction::Encounters: cycle_encounters(); break;
             }
         }
         touch.set_fast_forward(fast_forward.latched());
         touch.set_auto_battle(settings.active().gameplay.auto_battle);
-        touch.set_encounters_off(settings.active().gameplay.encounters == 2);
         touch.set_style(settings.active().controls.touch_size, settings.active().controls.touch_opacity);
         if (touch.presses() != touch_presses) {
             touch_presses = touch.presses();
@@ -1015,7 +1038,6 @@ int main(int argc, char** argv) {
         const bool periodic = opt.shot_every > 0 && frame % static_cast<uint64_t>(opt.shot_every) == 0;
         const bool want_shot = periodic || (last && !opt.screenshot.empty());
         gameplay.tick();
-        constexpr uint32_t kGameMode = 0x800554D0;
         const uint32_t game_mode = dw3_read32(&machine.ctx(), kGameMode);
         if (const bool field = game_mode == 2, battle = game_mode == 6 || game_mode == 0x14;
             field != in_field || battle != in_battle) {
@@ -1057,13 +1079,41 @@ int main(int argc, char** argv) {
                 minimap_w = image ? image->w : 0;
                 minimap_h = image ? image->h : 0;
                 minimap_x = minimap_large ? (ww - minimap_w) / 2 : u * 5 / 100;
-                minimap_y = minimap_large ? (wh - minimap_h) / 2 : u * 25 / 100;
-                presenter->set_panel(image, minimap_x, minimap_y, minimap.serial());
+                minimap_y = minimap_large ? (wh - minimap_h) / 2 : u * 28 / 100;  // below L1
+                presenter->set_panel(0, image, minimap_x, minimap_y, minimap.serial());
             }
         } else {
-            presenter->set_panel(nullptr, 0, 0, 0);
+            presenter->set_panel(0, nullptr, 0, 0, 0);
             minimap_w = 0;
         }
+        // The party HUD, in the field, on the right between the shoulder and the face buttons.
+        if (settings.active().gameplay.party_hud && in_field) {
+            if (frame % 6 == 0) {
+                int ww = 0, wh = 0;
+                SDL_GetWindowSizeInPixels(window, &ww, &wh);
+                const int u = std::min(ww, wh);
+                const dw3app::PartyState party = dw3app::read_party([&](uint32_t addr) { return dw3_read32(&machine.ctx(), addr); });
+                const dw3app::OsdImage* image = party_hud.frame(party, u * 34 / 100);
+                presenter->set_panel(1, image, image ? ww - u * 5 / 100 - image->w : 0, u * 30 / 100, party_hud.serial());
+            }
+        } else if (settings.active().gameplay.battle_hud && game_mode == 6) {
+            // The battle HUD: the party's cards on the right and the enemies' bars on the left, in the space beside
+            // the 4:3 picture where there is room (between the shoulder buttons and the d-pad or face buttons).
+            if (frame % 3 == 0) {
+                int ww = 0, wh = 0;
+                SDL_GetWindowSizeInPixels(window, &ww, &wh);
+                const int u = std::min(ww, wh), margin = (ww - wh * 4 / 3) / 2;
+                const int width = std::clamp(margin - u * 6 / 100, u * 30 / 100, u * 38 / 100);
+                const dw3app::BattleState battle = dw3app::read_battle([&](uint32_t addr) { return dw3_read32(&machine.ctx(), addr); });
+                const dw3app::OsdImage* cards = battle_hud.party(battle, width);
+                presenter->set_panel(1, cards, cards ? ww - u * 4 / 100 - cards->w : 0, u * 28 / 100, battle_hud.party_serial());
+                const dw3app::OsdImage* bars = battle_hud.enemies(battle, width);
+                presenter->set_panel(2, bars, u * 4 / 100, u * 28 / 100, battle_hud.enemies_serial());
+            }
+        } else {
+            presenter->set_panel(1, nullptr, 0, 0, 0);
+        }
+        if (!(settings.active().gameplay.battle_hud && game_mode == 6)) presenter->set_panel(2, nullptr, 0, 0, 0);
         const auto& shown = settings.active().graphics;
         // Frame pacing "even" repeats presents only while the measured gap between back-to-back presents says the
         // display really runs at a multiple of 60 Hz; the reported refresh rate is just the hint to try.
@@ -1073,14 +1123,16 @@ int main(int argc, char** argv) {
         const int planned = present_cadence.plan_frame();
         const uint64_t present_began_ns = SDL_GetTicksNS();
         // Faster than real time the frames come quicker than the display shows them, so only one per refresh is
-        // presented. Where vsync cannot be turned off (most phones) every present would wait for one and cap the speed.
+        // presented. Where vsync cannot be turned off (most phones) every present waits for the display, so the gap is
+        // counted from when the last present returned: counting from when it began, the wait itself filled the gap and
+        // every frame was presented, holding the game to normal speed.
         const bool sped_up = fast_forward.active() || speed_choice(settings.active()) != 0;
         const uint64_t refresh_ns = static_cast<uint64_t>(1e9 / (refresh_hz > 0.0 ? refresh_hz : 60.0));
         const bool skip_present = sped_up && !want_shot && !unpaced && present_began_ns - last_shown_ns < refresh_ns * 9 / 10;
         const int presents = skip_present ? 0 : planned;
         if (!skip_present) {
             presenter->present(machine.gpu(), want_shot ? &capture : nullptr);
-            last_shown_ns = present_began_ns;
+            last_shown_ns = SDL_GetTicksNS();
         }
         uint64_t last_present_ns = presents > 1 ? SDL_GetTicksNS() : 0;
         for (int again = 1; again < presents; ++again) {

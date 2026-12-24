@@ -32,8 +32,8 @@ void apply(Settings& s, const Entry& e, std::string_view value) {
 
 }  // namespace
 
-TEST(IngameList, ListsExactlyTheLiveVisibleNonTextSettings) {
-    std::set<std::string_view> expected;
+TEST(IngameList, ListsTheLiveVisibleNonTextSettingsAndMoreDigimon) {
+    std::set<std::string_view> expected{"system.more_digimon"};
     for (const SettingInfo& info : all_settings())
         if (!info.hidden && info.apply == Apply::Live && info.type != Type::String) expected.insert(info.id);
     std::set<std::string_view> listed;
@@ -42,13 +42,91 @@ TEST(IngameList, ListsExactlyTheLiveVisibleNonTextSettings) {
     EXPECT_EQ(listed, expected);
 }
 
-TEST(IngameList, PresetComesFirstAndNothingNeedsARestart) {
+TEST(IngameList, PresetComesFirstAndOnlyMoreDigimonNeedsARestart) {
     ASSERT_FALSE(entries().empty());
     EXPECT_EQ(entries().front().info->id, "graphics.preset");
     for (const Entry& e : entries()) {
         if (e.kind != Kind::Setting) continue;
-        EXPECT_FALSE(e.info->is_restart()) << e.info->id;
+        EXPECT_EQ(e.info->is_restart(), e.info->id == "system.more_digimon") << e.info->id;
         EXPECT_FALSE(e.info->hidden) << e.info->id;
+    }
+}
+
+namespace {
+
+// The phone's list while a test runs; the other tests see the computer's.
+struct PhoneList {
+    explicit PhoneList(ListOptions o = {}) {
+        o.phone = true;
+        set_list_options(o);
+    }
+    ~PhoneList() { set_list_options({}); }
+};
+
+std::set<std::string> labels() {
+    std::set<std::string> out;
+    for (const Entry& e : entries()) out.insert(e.label);
+    return out;
+}
+
+}  // namespace
+
+TEST(IngamePhoneList, IsShortAndLeavesOutWhatAPhoneDoesNotNeed) {
+    const std::size_t all = entries().size();
+    PhoneList phone;
+    EXPECT_LE(entries().size(), 35u);
+    EXPECT_LT(entries().size(), all / 2);
+    const auto shown = labels();
+    for (const char* l : {"Preset", "HD BG", "Volume", "Touch Size", "Encounters", "More Digimon", "Save State", "Load State", "All Settings"})
+        EXPECT_TRUE(shown.count(l)) << l;
+    for (const char* l : {"Display", "Monitor", "Res", "VSync", "HDR", "Gamma", "CRT", "Game Speed", "God Mode", "Gamepad", "Reset Controls"})
+        EXPECT_FALSE(shown.count(l)) << l;
+    for (std::size_t i = 1; i < entries().size(); ++i) EXPECT_LE(entries()[i - 1].page, entries()[i].page) << i;
+    EXPECT_EQ(entries().back().kind, Kind::ShowAll);
+}
+
+TEST(IngamePhoneList, GamepadRowsNeedAPadAndActiveCheatsStayReachable) {
+    ListOptions o;
+    o.pad_connected = o.god_mode = o.game_speed = true;
+    PhoneList phone(o);
+    const auto shown = labels();
+    for (const char* l : {"Gamepad", "Deadzone", "Reset Controls", "God Mode", "Game Speed"}) EXPECT_TRUE(shown.count(l)) << l;
+}
+
+TEST(IngamePhoneList, AllSettingsShowsEveryRow) {
+    const std::set<std::string> computer = labels();
+    ListOptions o;
+    o.show_all = true;
+    PhoneList phone(o);
+    const auto shown = labels();
+    EXPECT_TRUE(std::includes(shown.begin(), shown.end(), computer.begin(), computer.end()));
+}
+
+TEST(IngamePhoneList, ScaleStopsAtTwo) {
+    PhoneList phone;
+    Settings s = defaults();
+    RowContext context;
+    context.phone = true;
+    const Entry& scale = entry("graphics.internal_res");
+    EXPECT_EQ(stepped_value(s, scale, 1, context), "2");
+    apply(s, scale, "2");
+    EXPECT_EQ(stepped_value(s, scale, 1, context), "");
+    apply(s, scale, "4");  // what the Enhanced preset sets
+    EXPECT_EQ(row_text(s, scale, context), "3D Scale: 2X");
+    EXPECT_EQ(stepped_value(s, scale, -1, context), "1");
+}
+
+TEST(IngamePhoneList, StateRowsAskBeforeTheyAct) {
+    PhoneList phone;
+    const Settings s = defaults();
+    RowContext context;
+    for (const Entry& e : entries()) {
+        if (e.kind != Kind::Action) continue;
+        context.asking.reset();
+        EXPECT_EQ(row_text(s, e, context), e.label);
+        context.asking = e.does;
+        EXPECT_EQ(row_text(s, e, context), e.label + ": Sure?");
+        EXPECT_EQ(stepped_value(s, e, 1, context), "");
     }
 }
 

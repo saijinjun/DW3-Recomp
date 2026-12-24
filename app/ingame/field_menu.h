@@ -7,6 +7,7 @@
 // so a save state taken while it is open loads back into it. The same instance also owns the title menu's screen.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,11 @@ public:
     // Applies and saves the changes made on the screen since the last call. Call it once per frame from the frame
     // hook, where the presenter may be reconfigured safely (the game code that asks for the change runs mid-frame).
     void apply_pending();
+    // Called from apply_pending(): an action row was confirmed; a changed setting waits for the next start.
+    std::function<void(ScreenAction)> on_action;
+    std::function<void(const SettingInfo&)> on_restart_needed;
+    // Lists the phone's rows (ListOptions).
+    void set_phone(bool phone) { model_.phone = phone; }
 
     // What the monitor and resolution rows choose from, and whether vertical sync can be adaptive. The list must
     // outlive the screen or be replaced before it is freed; null leaves those rows without choices.

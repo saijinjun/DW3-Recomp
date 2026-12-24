@@ -4,6 +4,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <thread>
 #include <cstring>
@@ -12,6 +15,7 @@
 #include <utility>
 
 #include "dw3/disc_ref.h"
+#include "dw3/forms_table.h"
 #include "dw3/memcard.h"
 #include "dw3/recomp.h"
 #include "dw3/platform.h"
@@ -119,10 +123,12 @@ struct Host::Worker {
 struct Host::Impl {
     Config cfg;
     std::unique_ptr<DiscSource> disc_source;
+    std::unique_ptr<ModSectorSource> mod_source;  // the disc plus replaced files, when cfg.disc_mod is set
     std::array<std::vector<uint8_t>, 2> image;
     std::array<std::filesystem::path, 2> path;  // empty = memory only
     std::array<bool, 2> dirty{};
     std::array<int, 2> countdown{};
+    std::unique_ptr<forms_table::SavedForms> saved_forms;
     std::map<uint32_t, uint64_t> unmapped;  // physical address -> access count
 
     void log(const std::string& s) const {
@@ -248,7 +254,36 @@ std::unique_ptr<Host> Host::create(const Config& cfg, std::string& error) {
     Bios& bios = *h->bios_;
     Host* self = h.get();
     im.disc_source = std::make_unique<DiscSource>(*h->disc_);
-    m.cdrom().set_disc(im.disc_source.get());
+    SectorSource* source = im.disc_source.get();
+    if (cfg.disc_mod && !cfg.disc_mod->empty()) {
+        im.mod_source = std::make_unique<ModSectorSource>(*im.disc_source, h->disc_->sector_count());
+        std::string mod_error = apply_disc_mod(*cfg.disc_mod, h->exe_, *im.mod_source);
+        if (!mod_error.empty()) {
+            error = "game file changes: " + mod_error;
+            return nullptr;
+        }
+        source = im.mod_source.get();
+    }
+    m.cdrom().set_disc(source);
+    {
+        std::vector<uint8_t> conditions;
+        if (auto f = game_file_index(*h->disc_, h->exe_, "AAA/PRO/STFGTREP.PRO"))
+            conditions = forms_table::original_conditions(read_game_file(*h->disc_, h->exe_, *f));
+        if (conditions.empty()) {
+            error = "digivolution conditions not found on the disc";
+            return nullptr;
+        }
+        static const std::vector<uint8_t> kNone[forms_table::kRookieCount];
+        // Beside the first card file. Used with the mod off too, so that saving does not lose the new forms.
+        std::filesystem::path forms_file = platform::path_from_utf8(cfg.forms_file);
+        if (forms_file.empty() && cfg.card_mode == CardMode::Files) {
+            forms_file = cfg.card_path[0].empty() ? platform::user_data_dir() / "memcards" / "slot1.mcd" : platform::path_from_utf8(cfg.card_path[0]);
+            forms_file += ".forms";
+        }
+        im.saved_forms = std::make_unique<forms_table::SavedForms>(forms_file);
+        forms_table::attach(m, cfg.disc_mod ? cfg.disc_mod->extra_forms : std::vector<uint8_t>{}, std::move(conditions),
+                            cfg.disc_mod ? cfg.disc_mod->extra_conditions : kNone, im.saved_forms.get());
+    }
     m.kernel_idle = [self]() { return self->bios_->host_depth() == 0; };
     m.spu().start(m.scheduler());  // timed sample generation (a periodic event; plain Machine tests stay quiet)
 
@@ -323,13 +358,15 @@ std::vector<uint8_t> Host::capture_payload() {
     StateIo s;
     {
         // Memory cards are not part of a state; their contents are hashed so a load can tell when they differ.
-        StateIo::Section sec(s, "HOST");
+        StateIo::Section sec(s, "HOST", 2);
         for (std::size_t i = 0; i < 2; ++i) {
             bool present = !impl_->image[i].empty();
             uint64_t hash = present ? fnv64(impl_->image[i]) : 0;
             s.io(present);
             s.io(hash);
         }
+        std::vector<uint8_t> forms = forms_table::pack(forms_table::learned());
+        s.io_since(2, forms);
     }
     machine_->io(s);
     bios_->io(s);
@@ -362,7 +399,7 @@ std::vector<uint8_t> Host::unpack(std::span<const uint8_t> file) {
 void Host::apply(std::span<const uint8_t> payload) {
     StateIo s(payload);
     {
-        StateIo::Section sec(s, "HOST");
+        StateIo::Section sec(s, "HOST", 2);
         for (std::size_t i = 0; i < 2; ++i) {
             bool present = false;
             uint64_t hash = 0;
@@ -375,9 +412,13 @@ void Host::apply(std::span<const uint8_t> payload) {
             else if (have && fnv64(impl_->image[i]) != hash)
                 impl_->log("save state: memory card " + std::to_string(i + 1) + " differs from the one the state was taken with");
         }
+        std::vector<uint8_t> forms;
+        s.io_since(2, forms);
+        forms_table::learned() = forms_table::unpack(forms);
     }
     machine_->io(s);
     bios_->io(s);
+    forms_table::install(*machine_);
 }
 
 void Host::save_state(std::function<void(std::vector<uint8_t>, const std::string&)> done) {
@@ -488,6 +529,7 @@ RunResult Host::run(std::function<void(uint64_t frame)> frame_hook) {
                     machine_->resume();
                 } else {
                     uint32_t entry = bios_->load_exe(exe_);
+                    forms_table::install(*machine_);
                     bios_->run(entry);
                 }
                 break;

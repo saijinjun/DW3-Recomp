@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "dw3/bios.h"
+#include "dw3/disc_mod.h"
 #include "dw3/game_module.h"
 #include "dw3/machine.h"
 #include "psxdisc/disc.h"
@@ -36,12 +37,17 @@ struct Config {
     CardMode card_mode = CardMode::Files;
     std::array<std::string, 2> card_path;  // Files mode overrides; empty = <user data dir>/memcards/slotN.mcd
     std::vector<uint8_t> blank_card;  // Blank mode: start from this image (e.g. the previous boot's) instead of a fresh one
+    // Where the new forms learned in each of the game's saves are kept (forms_table.h). Empty = <memory card 1>.forms in
+    // Files mode, in memory only otherwise.
+    std::string forms_file;
     // Index of the disc's content that save states use to refer to data read from it; built on the first save and
     // cached. Empty = <user data dir>/cache/disc.index.
     std::string disc_index_cache;
     bool trace_bios = false;
     uint32_t trace_lo = 0, trace_hi = 0;  // bus I/O trace range (physical addresses), 0/0 = off
     std::function<void(const std::string&)> log;  // diagnostics (optional)
+    // Game files replaced on this device (see disc_mod.h); null = the disc as it is.
+    std::shared_ptr<const DiscMod> disc_mod;
 };
 
 // Thrown by Host::stop() to unwind out of the game.

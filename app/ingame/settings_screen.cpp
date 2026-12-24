@@ -87,7 +87,24 @@ RowContext context_of(const ScreenModel& model) {
     context.monitors = model.monitors;
     context.adaptive_vsync = model.adaptive_vsync;
     context.hdr_available = model.hdr_available;
+    context.phone = model.phone;
+    context.show_all = model.show_all;
+    context.asking = model.asking;
     return context;
+}
+
+// Brings the list in line with the model; the entries stay put until the next call.
+static const std::vector<Entry>& list_for(const ScreenModel& model, const Settings& view) {
+    ListOptions options;
+    if (model.phone) {
+        options.phone = true;
+        options.show_all = model.show_all;
+        options.pad_connected = model.controls && model.controls->pad_connected();
+        options.god_mode = view.gameplay.god_mode;
+        options.game_speed = view.gameplay.game_speed != 0;
+    }
+    set_list_options(options);
+    return entries();
 }
 
 std::string select_name_of(const ScreenModel& model) {
@@ -112,11 +129,12 @@ void move_cursor(Guest& g, uint32_t cursor, uint32_t x, uint32_t row, bool check
 }  // namespace
 
 void draw_screen(Guest& g, ScreenWindows& windows, uint32_t selected, const ScreenModel& model) {
-    const auto& list = entries();
+    const Settings view = view_of(model);
+    const auto& list = list_for(model, view);
     const uint32_t count = static_cast<uint32_t>(list.size());
+    selected = std::min(selected, count - 1);  // the change just made can shorten the list
     const uint32_t rows = windows.row_count;
     const RowContext context = context_of(model);
-    const Settings view = view_of(model);
     const uint32_t top = std::min(selected > 2 ? selected - 2 : 0u, count > rows ? count - rows : 0u);
     const auto [page_first, page_count] = page_range(selected);
     const bool header_changed = g.show(
@@ -141,10 +159,10 @@ void draw_screen(Guest& g, ScreenWindows& windows, uint32_t selected, const Scre
 }
 
 bool step_screen(Guest& g, ScreenModel& model, uint32_t& selected) {
-    const auto& list = entries();
+    Settings view = view_of(model);
+    const auto& list = list_for(model, view);
     const uint32_t count = static_cast<uint32_t>(list.size());
     selected = std::min(selected, count - 1);
-    Settings view = view_of(model);
 
     // While a key or button is being captured the pad belongs to the capture.
     const bool idle = model.controls && model.controls->capturing();
@@ -152,9 +170,11 @@ bool step_screen(Guest& g, ScreenModel& model, uint32_t& selected) {
     const bool left = !idle && g.pressed(kLeft, true), right = !idle && g.pressed(kRight, true);
     const bool page_back = !idle && g.pressed(kL1, false), page_forward = !idle && g.pressed(kR1, false);
     const bool confirm = !idle && g.pressed(kConfirm, false);
-    const bool close = !idle && (g.pressed(kCancel, false) || g.pressed(kMenuClose, false));
+    bool close = !idle && (g.pressed(kCancel, false) || g.pressed(kMenuClose, false));
     g.consume_input();  // the menu's own handler then sees an idle pad
 
+    const std::optional<ScreenAction> asked = model.asking;
+    if (up || down || left || right || page_back || page_forward || confirm || close) model.asking.reset();
     if (page_back != page_forward) {
         selected = static_cast<uint32_t>(jump_page(selected, page_forward ? 1 : -1));
         g.play(kSoundCursor);
@@ -164,6 +184,17 @@ bool step_screen(Guest& g, ScreenModel& model, uint32_t& selected) {
     } else if (confirm && list[selected].kind == Kind::Binding) {
         if (model.controls) model.controls->begin_capture(list[selected].action);
         g.play(kSoundConfirm);
+    } else if (confirm && list[selected].kind == Kind::Action) {
+        g.play(kSoundConfirm);
+        if (asked == list[selected].does) {
+            model.actions.push_back(list[selected].does);
+            return true;
+        }
+        model.asking = list[selected].does;
+    } else if ((confirm || left != right) && list[selected].kind == Kind::ShowAll) {
+        model.show_all = !model.show_all;
+        selected = static_cast<uint32_t>(list_for(model, view).size()) - 1;  // the row is the last one either way
+        g.play(kSoundCursor);
     } else if (confirm && list[selected].kind == Kind::Reset) {
         for (const auto& [id, value] : controls_reset_changes()) model.pending.push_back({id, value});
         g.play(kSoundConfirm);

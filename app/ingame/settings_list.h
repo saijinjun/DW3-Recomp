@@ -22,7 +22,12 @@ enum class Kind {
     Binding,  // cross waits for the next key or button
     Reset,    // cross restores every control setting
     Resolution,  // left and right pick the window size, or the screen mode in exclusive fullscreen
+    Action,   // cross asks, a second cross does it (ScreenAction)
+    ShowAll,  // phones: shows or hides the rows the short list leaves out
 };
+
+// Things the screen does besides changing settings.
+enum class ScreenAction { SaveState, LoadState };
 
 struct Entry {
     const SettingInfo* info;  // null for Binding and Reset rows
@@ -31,7 +36,20 @@ struct Entry {
     Page page = Page::Graphics;
     Kind kind = Kind::Setting;
     input::Action action = input::Action::Up;  // Binding rows
+    ScreenAction does = ScreenAction::SaveState;  // Action rows
 };
+
+// Which rows the screen lists. A computer lists every setting. A phone lists the ones that matter there, plus the
+// save-state rows that replace the keyboard's hotkeys, until its "All Settings" row is turned on.
+struct ListOptions {
+    bool phone = false;
+    bool show_all = false;
+    bool pad_connected = false;  // phones: the gamepad rows are listed only then
+    // Phones: cheats the short list leaves out unless they are on, so that they can be turned off.
+    bool god_mode = false, game_speed = false;
+    bool operator==(const ListOptions&) const = default;
+};
+void set_list_options(const ListOptions& options);
 
 // What a row needs beyond the settings to read right.
 struct RowContext {
@@ -40,6 +58,9 @@ struct RowContext {
     const MonitorList* monitors = nullptr;                // what the monitor and resolution rows choose from
     bool adaptive_vsync = false;                          // the presenter can do adaptive vertical sync
     bool hdr_available = false;                           // the display is in HDR mode and the presenter can output it
+    bool phone = false;                                   // battles are drawn at 2x at most, so the 3D scale stops there
+    bool show_all = false;                                // what the ShowAll row reads
+    std::optional<ScreenAction> asking;                   // the action row that waits for the second press
 };
 
 // Rows in menu order: the visual preset first, then graphics, audio, controls (the live settings, one row per
@@ -57,7 +78,7 @@ std::string value_label(const Settings& settings, const Entry& entry, const RowC
 // "Preset: Enhanced", "Cross: Z/A"
 std::string row_text(const Settings& settings, const Entry& entry, const RowContext& context = {});
 // The text to give SettingsController::set for one step (direction -1 or +1), or empty when the value cannot move
-// (always for Binding, Reset and Resolution rows). The monitor and vertical sync rows stop at what `context` offers.
+// (always for rows that are not settings). The monitor and vertical sync rows stop at what `context` offers.
 // Choices and the preset wrap around, switches flip, numbers stop at their limits.
 std::string stepped_value(const Settings& settings, const Entry& entry, int direction, const RowContext& context = {});
 // Setting changes (id, value text) that move the resolution row one step: the window size, or the exclusive mode.
