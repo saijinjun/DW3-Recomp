@@ -83,6 +83,7 @@ everything else applies immediately.
 | `gameplay.minimap` | bool | |
 | `gameplay.party_hud` | bool (default on) | |
 | `gameplay.battle_hud` | bool (default on) | |
+| `gameplay.story_guide` | bool (default on) | Start of the game through the first leader |
 | `gameplay.text_speed` | `normal`, `fast`, `instant` | `--text-speed` |
 | `gameplay.auto_battle` | bool | |
 | `gameplay.battle_speed` | `1x`, `2x`, `3x`, `4x` | |

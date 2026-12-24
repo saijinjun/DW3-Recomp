@@ -109,6 +109,7 @@
 #include "present/minimap.h"
 #include "present/battle_hud.h"
 #include "present/party_hud.h"
+#include "present/story_guide.h"
 #include "present/monitors.h"
 #include "present/native_window.h"
 #include "settings/controller.h"
@@ -604,6 +605,8 @@ int main(int argc, char** argv) {
     dw3app::PartyHud party_hud;
     // The battle HUD (gameplay.battle_hud).
     dw3app::BattleHud battle_hud;
+    // The story guide (gameplay.story_guide).
+    dw3app::StoryGuide story_guide;
 #if defined(DW3_ANDROID)
     // On-screen controls; they hide while a gamepad is used and come back when the screen is touched.
     dw3app::TouchControls touch;
@@ -1114,6 +1117,22 @@ int main(int argc, char** argv) {
             presenter->set_panel(1, nullptr, 0, 0, 0);
         }
         if (!(settings.active().gameplay.battle_hud && game_mode == 6)) presenter->set_panel(2, nullptr, 0, 0, 0);
+        // The story guide, in the field, at the top centre between the shoulder buttons and below the app buttons. Out
+        // of the way while someone talks, a scene runs or the large minimap is open.
+        if (settings.active().gameplay.story_guide && in_field && !(minimap_large && minimap_w > 0) &&
+            dw3_read32(&machine.ctx(), dw3app::kFieldEventBusy) == 0) {
+            if (frame % 6 == 0) {
+                int ww = 0, wh = 0;
+                SDL_GetWindowSizeInPixels(window, &ww, &wh);
+                const int u = std::min(ww, wh);
+                const std::string_view hint = dw3app::story_hint([&](uint32_t addr) { return dw3_read32(&machine.ctx(), addr); });
+                const int room = std::min(ww - u * 62 / 100, u * 110 / 100);
+                const dw3app::OsdImage* image = story_guide.frame(hint, room, std::max(1, u / 360));
+                presenter->set_panel(3, image, image ? (ww - image->w) / 2 : 0, u * 9 / 100, story_guide.serial());
+            }
+        } else {
+            presenter->set_panel(3, nullptr, 0, 0, 0);
+        }
         const auto& shown = settings.active().graphics;
         // Frame pacing "even" repeats presents only while the measured gap between back-to-back presents says the
         // display really runs at a multiple of 60 Hz; the reported refresh rate is just the hint to try.
