@@ -1,6 +1,6 @@
 // dw3scenario: headless in-game scenario runner.
 //
-//   dw3scenario <file.toml> [--disc PATH] [--game-dir DIR] [--state-dir DIR] [--record] [--out DIR] [--wav PATH] [--no-xa] [--more-digimon] [--watch ADDR[:SIZE]]... [--dump FRAME:PATH]...
+//   dw3scenario <file.toml> [--disc PATH] [--game-dir DIR] [--state-dir DIR] [--record] [--out DIR] [--wav PATH] [--no-xa] [--more-digimon] [--forms-file PATH] [--watch ADDR[:SIZE]]... [--dump FRAME:PATH]...
 //
 // Boots the recompiled game with the scenario's scripted pad on port 1 (no window, no SDL, uncapped), evaluates
 // every check at its frame and writes BMPs of the display to <out>/<name>/<at>_<label>.bmp for checks with
@@ -13,6 +13,8 @@
 // writes the 2 MiB of main RAM to PATH once the script reaches FRAME (repeatable), for diffing game states; a PATH ending
 // in .bmp writes the whole 1024x512 VRAM as an image instead. --more-digimon builds the extra partner forms from the disc
 // (host/include/dw3/digipool.h), lists them and serves the changed files; save states made with it are separate.
+// --forms-file PATH keeps the new forms that belong to the game's saves there (forms_table.h) instead of in memory, so that
+// they outlast a [[reboot]] and can be used by the next run together with --card-out.
 // [[savestate]] / [[loadstate]] / start_state entries (see scenario.h) read and write save states under --state-dir
 // (default game/audit/states); relative state paths are resolved against it.
 //
@@ -72,6 +74,7 @@ struct Options {
     int64_t frames_from = 0, frames_to = -1, frames_step = 1;  // --gpu-frames FROM:TO[:STEP]:DIR: rendered frames in that range of emulated frames as BMPs
     std::string frames_dir;
     std::string card_out;  // --card-out PATH: write the memory card in slot 1 at the end of the run
+    std::string forms_file;  // --forms-file
     bool more_digimon = false;  // --more-digimon: serve the extra partner forms built from the disc (digipool.h)
     bool no_xa = false;  // --no-xa: drop XA-ADPCM sectors (isolates SPU voice output when auditing)
 };
@@ -359,6 +362,7 @@ int main(int argc, char** argv) {
         else if (a == "--wav" && i + 1 < argc) opt.wav = argv[++i];
         else if (a == "--no-xa") opt.no_xa = true;
         else if (a == "--more-digimon") opt.more_digimon = true;
+        else if (a == "--forms-file" && i + 1 < argc) opt.forms_file = argv[++i];
         else if (a == "--card-out" && i + 1 < argc) opt.card_out = argv[++i];
         else if (a == "--setting" && i + 1 < argc) opt.settings.push_back(argv[++i]);
         else if (a == "--gpu") opt.gpu = true;
@@ -441,6 +445,7 @@ int main(int argc, char** argv) {
     dw3::host::Config cfg;
     cfg.disc_path = opt.disc;
     cfg.disc_index_cache = (std::filesystem::path(opt.state_dir) / "disc.index").string();
+    cfg.forms_file = opt.forms_file;
     if (scenario.memcard == "none") cfg.card_mode = dw3::host::CardMode::None;
     else if (scenario.memcard == "blank") cfg.card_mode = dw3::host::CardMode::Blank;
     else if (scenario.memcard.rfind("game:", 0) == 0) {
